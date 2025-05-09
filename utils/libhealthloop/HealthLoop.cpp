@@ -26,11 +26,13 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/timerfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <android-base/logging.h>
 #include <batteryservice/BatteryService.h>
 #include <cutils/klog.h>
+#include <cutils/properties.h>
 #include <cutils/uevent.h>
 #include <healthd/healthd.h>
 #include <utils/Errors.h>
@@ -87,6 +89,46 @@ void HealthLoop::WakeAlarmSetInterval(int interval) {
 
     if (interval == -1) interval = 0;
 
+    //------rk-code---------------------------------
+    char heartbeatEnableStr[PROPERTY_VALUE_MAX] = {0};
+    property_get("persist.sys.heartbeatalign_enable", heartbeatEnableStr, "");
+    bool heartbeatEnable = (strcasecmp(heartbeatEnableStr, "true") == 0);
+    KLOG_ERROR(LOG_TAG, "heartbeatEnable=%d heartbeatEnableStr=%s\n", heartbeatEnable, heartbeatEnableStr);
+
+    if (interval > 60 && interval % 60 == 0) {
+        struct timespec now;
+        clock_gettime(CLOCK_REALTIME, &now);
+
+        char heartbeatIntervalStr[PROPERTY_VALUE_MAX] = {0};
+        property_get("persist.sys.heartbeatalign_interval", heartbeatIntervalStr, "10");
+        int heartbeatInterval = atoi(heartbeatIntervalStr);
+        KLOG_ERROR(LOG_TAG, "interval=%d heartbeatInterval=%d\n", interval, heartbeatInterval * 60);
+
+        time_t future_time = now.tv_sec + interval;
+        struct tm rtc_time;
+        localtime_r(&future_time, &rtc_time);
+        int minutes = rtc_time.tm_min;
+
+        int intervalMin = interval / 60;
+        int nextAlignedMinute = (minutes % intervalMin == 0) ?
+                                (minutes / intervalMin) * intervalMin :
+                                ((minutes / intervalMin) + 1) * intervalMin;
+        if (nextAlignedMinute >= 60) {
+            rtc_time.tm_hour += 1;
+            nextAlignedMinute = 0;
+        }
+        rtc_time.tm_min = nextAlignedMinute;
+        rtc_time.tm_sec = 0;
+
+        future_time = mktime(&rtc_time);
+        interval = future_time - now.tv_sec;
+        wakealarm_wake_interval_ = interval;
+
+        char rtc_str[32];
+        strftime(rtc_str, sizeof(rtc_str), "%Y-%m-%d %H:%M:%S", &rtc_time);
+        KLOG_ERROR(LOG_TAG, "now.tv_sec=%ld interval=%d RTC_time=%s\n", now.tv_sec, interval, rtc_str);
+    }
+    //----------------------------------------------
     itval.it_interval.tv_sec = interval;
     itval.it_interval.tv_nsec = 0;
     itval.it_value.tv_sec = interval;
